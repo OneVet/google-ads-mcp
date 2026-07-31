@@ -65,12 +65,22 @@ def _oauth_store():
         )
 
     if firestore_collection:
-        from key_value.aio.stores.firestore import FirestoreStore
+        from key_value.aio.stores.firestore import (
+            FirestoreStore,
+            FirestoreV1CollectionSanitizationStrategy,
+            FirestoreV1KeySanitizationStrategy,
+        )
 
+        # OAuth client_ids can be URLs (e.g. Claude Code's
+        # "https://claude.ai/oauth/..."), and Firestore document/collection IDs
+        # cannot contain "/". These strategies deterministically sanitize such
+        # ids so persistence still works for every client, not just UUID ones.
         backend = FirestoreStore(
             project=os.environ.get("GOOGLE_ADS_MCP_FIRESTORE_PROJECT"),
             database=os.environ.get("GOOGLE_ADS_MCP_FIRESTORE_DATABASE"),
             default_collection=firestore_collection,
+            key_sanitization_strategy=FirestoreV1KeySanitizationStrategy(),
+            collection_sanitization_strategy=FirestoreV1CollectionSanitizationStrategy(),
         )
     else:
         from key_value.aio.stores.redis import RedisStore
