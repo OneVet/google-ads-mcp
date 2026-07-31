@@ -327,8 +327,51 @@ gcloud run deploy google-ads-mcp \
   --platform managed \
   --region us-central1 \
   --allow-unauthenticated \
+  --min-instances=1 \
   --set-env-vars="GOOGLE_PROJECT_ID=YOUR_PROJECT_ID,GOOGLE_ADS_DEVELOPER_TOKEN=YOUR_DEVELOPER_TOKEN,GOOGLE_ADS_MCP_OAUTH_CLIENT_ID=YOUR_CLIENT_ID,GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET=YOUR_CLIENT_SECRET,GOOGLE_ADS_MCP_BASE_URL=YOUR_BASE_URL,FASTMCP_HOST=0.0.0.0"
 ```
+
+> **`--min-instances=1` keeps one instance warm** so the service does not scale to
+> zero and discard in-memory OAuth state during idle periods. It does **not** cover
+> redeploys or scale-out beyond one instance — for that, configure persistent OAuth
+> storage below.
+
+#### Persistent OAuth sessions (recommended for hosted deployments)
+
+Without persistent storage, FastMCP's OAuth proxy holds its client registrations and
+token mapping **in process memory**. On Cloud Run that state is lost on every cold
+start, **redeploy**, or **scale-out to a second instance**, so users are sent back
+through Google consent — often several times a day.
+
+To make sessions survive, point the server at a shared **Redis** (e.g. Memorystore)
+and pin the JWT signing key. The Docker image already bundles the `[redis]` extra.
+
+1. Provision Redis (Memorystore) reachable from the Cloud Run service (Serverless VPC
+   connector for a private-IP instance).
+2. Generate two secrets and store them in Secret Manager:
+   ```shell
+   # Fernet key that encrypts OAuth tokens at rest
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   # JWT signing key (any long random string)
+   openssl rand -base64 48
+   ```
+3. Set these environment variables on the service (in addition to those above):
+
+   | Variable | Required | Purpose |
+   |---|---|---|
+   | `GOOGLE_ADS_MCP_REDIS_HOST` | yes (enables persistence) | Redis host / Memorystore private IP |
+   | `GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY` | yes, when Redis is set | Fernet key encrypting tokens at rest |
+   | `GOOGLE_ADS_MCP_JWT_SIGNING_KEY` | recommended | Stable token-signing secret (else derived from the OAuth client secret, so rotating that secret logs everyone out) |
+   | `GOOGLE_ADS_MCP_REDIS_PORT` | no (default `6379`) | Redis port |
+   | `GOOGLE_ADS_MCP_REDIS_PASSWORD` | no | Redis AUTH password, if enabled |
+
+   With none of these set the server behaves exactly as before (correct for local
+   `stdio` use). Setting `GOOGLE_ADS_MCP_REDIS_HOST` without the encryption key fails
+   fast — tokens are never stored unencrypted.
+
+> Publishing status: if the OAuth client's consent screen is still in **"Testing"**,
+> Google forces re-auth every 7 days regardless of the above. Set it to **Published**
+> (or **Internal** for a Workspace org) to avoid that.
 
 ### Step 3: Configure MCP Client
 

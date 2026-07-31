@@ -11,8 +11,10 @@ WORKDIR /app
 COPY . .
 
 # Install the project and its dependencies
-# We use --system to install into the system Python environment in the container
-RUN uv pip install --system .
+# We use --system to install into the system Python environment in the container.
+# The [redis] extra pulls in the persistent OAuth-state backend so hosted
+# deployments don't lose sessions on restart/redeploy/scale-out (see README).
+RUN uv pip install --system '.[redis]'
 
 # Expose port 8080 (default for Cloud Run)
 EXPOSE 8080

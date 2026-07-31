@@ -24,6 +24,13 @@ dev = [
     "black",
     "nox >=2025.5.1, <2026"
 ]
+# Persistent, shared OAuth state for hosted deployments (e.g. Cloud Run). Enables
+# GOOGLE_ADS_MCP_REDIS_HOST + GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY so OAuth
+# sessions survive restarts/redeploys/scale-out instead of forcing re-auth.
+redis = [
+    "py-key-value-aio[redis]",
+    "cryptography"
+]
 
 [project.urls]
 homepage = "https://github.com/googleads/google-ads-mcp"
