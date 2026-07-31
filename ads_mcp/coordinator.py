@@ -111,6 +111,16 @@ def _persistence_kwargs() -> dict:
     if jwt_signing_key:
         kwargs["jwt_signing_key"] = jwt_signing_key
 
+    # FastMCP's issued access token defaults to 1 hour; on expiry some MCP clients
+    # re-run the full OAuth flow instead of silently using the (1-year) refresh
+    # token, which reads as a re-auth prompt. Lengthen it so clients rarely hit
+    # expiry. The upstream Google grant + its refresh remain the real gate.
+    access_token_expiry = os.environ.get(
+        "GOOGLE_ADS_MCP_ACCESS_TOKEN_EXPIRY_SECONDS"
+    )
+    if access_token_expiry:
+        kwargs["fastmcp_access_token_expiry_seconds"] = int(access_token_expiry)
+
     store = _oauth_store()
     if store is not None:
         kwargs["client_storage"] = store
