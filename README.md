@@ -340,34 +340,51 @@ gcloud run deploy google-ads-mcp \
 
 Without persistent storage, FastMCP's OAuth proxy holds its client registrations and
 token mapping **in process memory**. On Cloud Run that state is lost on every cold
-start, **redeploy**, or **scale-out to a second instance**, so users are sent back
+start, **redeploy**, or **scale-out to another instance**, so users are sent back
 through Google consent — often several times a day.
 
-To make sessions survive, point the server at a shared **Redis** (e.g. Memorystore)
-and pin the JWT signing key. The Docker image already bundles the `[redis]` extra.
+To make sessions survive, point the server at a shared, encrypted backend and pin the
+JWT signing key. **Firestore** is the recommended backend on Google Cloud: serverless,
+no VPC networking, and it authenticates via the runtime service account (no connection
+secret). The Docker image bundles the `[firestore]` extra. (For Memorystore/Redis
+instead, use the `[redis]` extra and the `GOOGLE_ADS_MCP_REDIS_*` vars below.)
 
-1. Provision Redis (Memorystore) reachable from the Cloud Run service (Serverless VPC
-   connector for a private-IP instance).
-2. Generate two secrets and store them in Secret Manager:
+**Firestore setup**
+
+1. Enable Firestore and create a native-mode database:
+   ```shell
+   gcloud services enable firestore.googleapis.com --project=YOUR_PROJECT_ID
+   gcloud firestore databases create --location=us-central1 --project=YOUR_PROJECT_ID
+   ```
+2. Grant the Cloud Run runtime service account Firestore access:
+   ```shell
+   gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
+     --member="serviceAccount:YOUR_RUNTIME_SA" --role="roles/datastore.user"
+   ```
+3. Generate two secrets (store in Secret Manager, reference via `--set-secrets`):
    ```shell
    # Fernet key that encrypts OAuth tokens at rest
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    # JWT signing key (any long random string)
    openssl rand -base64 48
    ```
-3. Set these environment variables on the service (in addition to those above):
+4. Set these on the service (in addition to those above):
 
    | Variable | Required | Purpose |
    |---|---|---|
-   | `GOOGLE_ADS_MCP_REDIS_HOST` | yes (enables persistence) | Redis host / Memorystore private IP |
-   | `GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY` | yes, when Redis is set | Fernet key encrypting tokens at rest |
+   | `GOOGLE_ADS_MCP_FIRESTORE_COLLECTION` | yes (enables Firestore) | Collection holding OAuth state, e.g. `oauth_state` |
+   | `GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY` | yes, when a store is set | Fernet key encrypting tokens at rest |
    | `GOOGLE_ADS_MCP_JWT_SIGNING_KEY` | recommended | Stable token-signing secret (else derived from the OAuth client secret, so rotating that secret logs everyone out) |
-   | `GOOGLE_ADS_MCP_REDIS_PORT` | no (default `6379`) | Redis port |
-   | `GOOGLE_ADS_MCP_REDIS_PASSWORD` | no | Redis AUTH password, if enabled |
+   | `GOOGLE_ADS_MCP_FIRESTORE_DATABASE` | no (default `(default)`) | Firestore database id |
+   | `GOOGLE_ADS_MCP_FIRESTORE_PROJECT` | no (inferred) | Project id, if not the runtime project |
 
-   With none of these set the server behaves exactly as before (correct for local
-   `stdio` use). Setting `GOOGLE_ADS_MCP_REDIS_HOST` without the encryption key fails
-   fast — tokens are never stored unencrypted.
+   **Redis/Memorystore alternative:** set `GOOGLE_ADS_MCP_REDIS_HOST` (+ optional
+   `GOOGLE_ADS_MCP_REDIS_PORT` / `GOOGLE_ADS_MCP_REDIS_PASSWORD`) instead of the
+   Firestore vars, and build the image with `.[redis]`.
+
+   With no store configured the server behaves exactly as before (correct for local
+   `stdio` use). Configuring a store without the encryption key fails fast — tokens
+   are never stored unencrypted.
 
 > Publishing status: if the OAuth client's consent screen is still in **"Testing"**,
 > Google forces re-auth every 7 days regardless of the above. Set it to **Published**

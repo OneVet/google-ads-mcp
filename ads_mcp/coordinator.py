@@ -28,8 +28,8 @@ _CLIENT_SECRET = os.environ.get("GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET")
 _BASE_URL = os.environ.get("GOOGLE_ADS_MCP_BASE_URL", "http://localhost:8080")
 
 
-def _persistence_kwargs() -> dict:
-    """Optional production OAuth-persistence settings for the auth provider.
+def _oauth_store():
+    """Build a shared, encrypted `client_storage` backend, or None for upstream default.
 
     FastMCP's OAuth proxy keeps its dynamic client registrations and the
     client-token -> Google-token mapping in `client_storage`, which defaults to a
@@ -37,36 +37,43 @@ def _persistence_kwargs() -> dict:
     zero) that state is discarded on every cold start, redeploy, or scale-out, so
     returning users are forced back through Google consent several times a day.
 
-    When `GOOGLE_ADS_MCP_REDIS_HOST` is set, `client_storage` is pointed at a
-    shared Redis (e.g. Memorystore), encrypted at rest with Fernet, so the mapping
-    survives restarts and is shared across instances. `GOOGLE_ADS_MCP_JWT_SIGNING_KEY`
-    pins the token-signing secret (otherwise it is derived from the OAuth client
-    secret, so rotating that secret would invalidate every live session).
+    The backend is chosen by environment, and tokens are always encrypted at rest
+    with Fernet *before* they reach it, so a backend compromise yields ciphertext:
 
-    Every setting is optional: with none set the provider behaves exactly as
-    upstream (correct for local/stdio use), so this is a safe no-op by default.
+      * `GOOGLE_ADS_MCP_FIRESTORE_COLLECTION` -> Firestore (serverless, GCP-native;
+        authenticates via the runtime service account / ADC, no connection secret).
+      * `GOOGLE_ADS_MCP_REDIS_HOST` -> Redis (e.g. Memorystore).
+
+    With neither set this returns None and the provider behaves exactly as upstream
+    (correct for local/stdio use) — a safe no-op by default.
     """
-    kwargs: dict = {}
-
-    jwt_signing_key = os.environ.get("GOOGLE_ADS_MCP_JWT_SIGNING_KEY")
-    if jwt_signing_key:
-        kwargs["jwt_signing_key"] = jwt_signing_key
-
+    firestore_collection = os.environ.get("GOOGLE_ADS_MCP_FIRESTORE_COLLECTION")
     redis_host = os.environ.get("GOOGLE_ADS_MCP_REDIS_HOST")
-    if redis_host:
-        from cryptography.fernet import Fernet
-        from key_value.aio.stores.redis import RedisStore
-        from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+    if not firestore_collection and not redis_host:
+        return None
 
-        encryption_key = os.environ.get("GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY")
-        if not encryption_key:
-            raise ValueError(
-                "GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY is required when "
-                "GOOGLE_ADS_MCP_REDIS_HOST is set — OAuth tokens must be encrypted "
-                "at rest. Generate one with: python -c "
-                '"from cryptography.fernet import Fernet; '
-                'print(Fernet.generate_key().decode())"'
-            )
+    from cryptography.fernet import Fernet
+    from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+    encryption_key = os.environ.get("GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY")
+    if not encryption_key:
+        raise ValueError(
+            "GOOGLE_ADS_MCP_STORAGE_ENCRYPTION_KEY is required when a persistent "
+            "OAuth store is configured — tokens must be encrypted at rest. Generate "
+            'one with: python -c "from cryptography.fernet import Fernet; '
+            'print(Fernet.generate_key().decode())"'
+        )
+
+    if firestore_collection:
+        from key_value.aio.stores.firestore import FirestoreStore
+
+        backend = FirestoreStore(
+            project=os.environ.get("GOOGLE_ADS_MCP_FIRESTORE_PROJECT"),
+            database=os.environ.get("GOOGLE_ADS_MCP_FIRESTORE_DATABASE"),
+            default_collection=firestore_collection,
+        )
+    else:
+        from key_value.aio.stores.redis import RedisStore
 
         redis_kwargs = {
             "host": redis_host,
@@ -75,11 +82,28 @@ def _persistence_kwargs() -> dict:
         redis_password = os.environ.get("GOOGLE_ADS_MCP_REDIS_PASSWORD")
         if redis_password:
             redis_kwargs["password"] = redis_password
+        backend = RedisStore(**redis_kwargs)
 
-        kwargs["client_storage"] = FernetEncryptionWrapper(
-            key_value=RedisStore(**redis_kwargs),
-            fernet=Fernet(encryption_key),
-        )
+    return FernetEncryptionWrapper(key_value=backend, fernet=Fernet(encryption_key))
+
+
+def _persistence_kwargs() -> dict:
+    """Optional `GoogleProvider` kwargs for restart-safe, multi-instance auth.
+
+    `jwt_signing_key` pins the token-signing secret (otherwise it is derived from
+    the OAuth client secret, so rotating that secret would invalidate every live
+    session); `client_storage` is the shared, encrypted backend from `_oauth_store`.
+    Both are optional — an empty dict means upstream behaviour.
+    """
+    kwargs: dict = {}
+
+    jwt_signing_key = os.environ.get("GOOGLE_ADS_MCP_JWT_SIGNING_KEY")
+    if jwt_signing_key:
+        kwargs["jwt_signing_key"] = jwt_signing_key
+
+    store = _oauth_store()
+    if store is not None:
+        kwargs["client_storage"] = store
 
     return kwargs
 

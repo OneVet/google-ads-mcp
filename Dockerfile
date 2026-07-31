@@ -12,9 +12,10 @@ COPY . .
 
 # Install the project and its dependencies
 # We use --system to install into the system Python environment in the container.
-# The [redis] extra pulls in the persistent OAuth-state backend so hosted
+# The [firestore] extra pulls in the persistent OAuth-state backend so hosted
 # deployments don't lose sessions on restart/redeploy/scale-out (see README).
-RUN uv pip install --system '.[redis]'
+# Swap for '.[redis]' if using Memorystore instead of Firestore.
+RUN uv pip install --system '.[firestore]'
 
 # Expose port 8080 (default for Cloud Run)
 EXPOSE 8080
